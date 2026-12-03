@@ -1,0 +1,32 @@
+# RUN: llc -mtriple=amdgcn -mcpu=gfx950 -verify-machineinstrs -run-pass post-RA-hazard-rec %s -o - | FileCheck -check-prefix=GFX950 %s
+
+# gfx950 accumulates a head-split attention score with a K=32 MFMA and then a
+# K=16 MFMA on the same registers (64 + 16 channels). The two MFMAs differ, so
+# the second may not take the first's result through the back-to-back SrcC
+# forwarding path; it needs the wait states of an overlapped SrcC read.
+
+# GFX950-LABEL: name: gfx950_16x16x32_f16_then_16x16x16f16_full_srcc
+# GFX950:      V_MFMA_F32_16X16X32_F16_vgprcd_e64
+# GFX950-NEXT: V_MFMA_F32_16X16X32_F16_vgprcd_e64
+# GFX950-NEXT: S_NOP 5
+# GFX950-NEXT: V_MFMA_F32_16X16X16F16_vgprcd_e64
+name:            gfx950_16x16x32_f16_then_16x16x16f16_full_srcc
+body:             |
+  bb.0:
+    $vgpr0_vgpr1_vgpr2_vgpr3 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 $vgpr4_vgpr5_vgpr6_vgpr7, $vgpr8_vgpr9_vgpr10_vgpr11, $vgpr0_vgpr1_vgpr2_vgpr3, 0, 0, 0, implicit $mode, implicit $exec
+    $vgpr0_vgpr1_vgpr2_vgpr3 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 $vgpr4_vgpr5_vgpr6_vgpr7, $vgpr8_vgpr9_vgpr10_vgpr11, $vgpr0_vgpr1_vgpr2_vgpr3, 0, 0, 0, implicit $mode, implicit $exec
+    $vgpr0_vgpr1_vgpr2_vgpr3 = V_MFMA_F32_16X16X16F16_vgprcd_e64 $vgpr12_vgpr13, $vgpr14_vgpr15, $vgpr0_vgpr1_vgpr2_vgpr3, 0, 0, 0, implicit $mode, implicit $exec
+    S_ENDPGM 0
+...
+
+# GFX950-LABEL: name: gfx950_16x16x16f16_then_16x16x32_f16_full_srcc
+# GFX950:      V_MFMA_F32_16X16X16F16_vgprcd_e64
+# GFX950-NEXT: S_NOP 5
+# GFX950-NEXT: V_MFMA_F32_16X16X32_F16_vgprcd_e64
+name:            gfx950_16x16x16f16_then_16x16x32_f16_full_srcc
+body:             |
+  bb.0:
+    $vgpr0_vgpr1_vgpr2_vgpr3 = V_MFMA_F32_16X16X16F16_vgprcd_e64 $vgpr12_vgpr13, $vgpr14_vgpr15, $vgpr0_vgpr1_vgpr2_vgpr3, 0, 0, 0, implicit $mode, implicit $exec
+    $vgpr0_vgpr1_vgpr2_vgpr3 = V_MFMA_F32_16X16X32_F16_vgprcd_e64 $vgpr4_vgpr5_vgpr6_vgpr7, $vgpr8_vgpr9_vgpr10_vgpr11, $vgpr0_vgpr1_vgpr2_vgpr3, 0, 0, 0, implicit $mode, implicit $exec
+    S_ENDPGM 0
+...

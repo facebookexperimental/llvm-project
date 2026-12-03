@@ -2811,6 +2811,24 @@ static int GFX940_XDL_N_PassWritesVGPROverlappedSrcABWaitStates(int NumPasses,
   return NumPasses + 3 + (NumPasses != 2 && IsGFX950);
 }
 
+/// One MFMA can be written with up to four opcodes that differ only in how vdst
+/// and src2 are encoded: both are either AGPRs or VGPRs, and the mac form ties
+/// vdst to src2 instead of taking them as separate operands. \returns the AGPR,
+/// non-mac opcode, so that every form of the same MFMA maps to one value.
+static unsigned getMFMANonMacAGPRFormOp(unsigned Opc) {
+  if (int NonMacOp = AMDGPU::getMFMAEarlyClobberOp(Opc); NonMacOp != -1)
+    Opc = NonMacOp;
+  if (int AGPROp = AMDGPU::getMFMASrcCVDstAGPROp(Opc); AGPROp != -1)
+    Opc = AGPROp;
+  return Opc;
+}
+
+/// \returns true if \p Opc0 and \p Opc1 are the same MFMA, ignoring the mac
+/// form and whether vdst/src2 are AGPRs or VGPRs.
+static bool isSameMFMA(unsigned Opc0, unsigned Opc1) {
+  return getMFMANonMacAGPRFormOp(Opc0) == getMFMANonMacAGPRFormOp(Opc1);
+}
+
 int GCNHazardRecognizer::checkMAIHazards90A(MachineInstr *MI) const {
   int WaitStatesNeeded = 0;
   unsigned Opc = MI->getOpcode();
@@ -2884,6 +2902,69 @@ int GCNHazardRecognizer::checkMAIHazards90A(MachineInstr *MI) const {
 
     int OpNo = Use.getOperandNo();
     unsigned Opc1 = MI1->getOpcode();
+    // Wait states for an SrcC read of a register MI1 wrote that is not the
+    // back-to-back accumulation of one MFMA.
+    auto GetOverlappedSrcCWaitStates = [&]() -> int {
+      int NeedWaitStates = 0;
+      switch (Opc1) {
+      case AMDGPU::V_MFMA_F64_16X16X4F64_e64:
+      case AMDGPU::V_MFMA_F64_16X16X4F64_vgprcd_e64:
+      case AMDGPU::V_MFMA_F64_16X16X4F64_mac_e64:
+      case AMDGPU::V_MFMA_F64_16X16X4F64_mac_vgprcd_e64:
+        if (!TII.isXDL(*MI))
+          NeedWaitStates =
+              ST.hasGFX950Insts()
+                  ? GFX950_DMFMA16x16WritesVGPROverlappedSrcCWaitStates
+                  : DMFMA16x16WritesVGPROverlappedSrcCWaitStates;
+        break;
+      case AMDGPU::V_MFMA_F64_4X4X4F64_e64:
+      case AMDGPU::V_MFMA_F64_4X4X4F64_vgprcd_e64:
+        if (!TII.isXDL(*MI))
+          NeedWaitStates = DMFMA4x4WritesVGPROverlappedSrcCWaitStates;
+        break;
+      default:
+        int NumPasses = TSchedModel.computeInstrLatency(MI1);
+        if (ST.hasGFX940Insts()) {
+          if (TII.isXDL(*MI) && !TII.isXDL(*MI1))
+            break;
+
+          NeedWaitStates =
+              TII.isXDL(*MI1)
+                  ? (TII.isXDL(*MI)
+                         ? GFX940_XDL_N_PassWritesVGPROverlappedXDLOrSMFMASrcCWaitStates(
+                               NumPasses, ST.hasGFX950Insts())
+                         : GFX940_XDL_N_PassWritesVGPROverlappedSGEMMDGEMMSrcCWaitStates(
+                               NumPasses, ST.hasGFX950Insts()))
+                  : GFX940_SMFMA_N_PassWritesVGPROverlappedSMFMASrcCWaitStates(
+                        NumPasses);
+          break;
+        }
+
+        switch (NumPasses) {
+        case 2:
+          NeedWaitStates =
+              SIInstrInfo::isDGEMM(Opc)
+                  ? SMFMA4x4WritesVGPROverlappedDMFMASrcCWaitStates
+                  : SMFMA4x4WritesVGPROverlappedSMFMASrcCWaitStates;
+          break;
+        case 8:
+          NeedWaitStates =
+              SIInstrInfo::isDGEMM(Opc)
+                  ? SMFMA16x16WritesVGPROverlappedDMFMASrcCWaitStates
+                  : SMFMA16x16WritesVGPROverlappedSMFMASrcCWaitStates;
+          break;
+        case 16:
+          NeedWaitStates =
+              SIInstrInfo::isDGEMM(Opc)
+                  ? SMFMA32x32WritesVGPROverlappedDMFMASrcCWaitStates
+                  : SMFMA32x32WritesVGPROverlappedSMFMASrcCWaitStates;
+          break;
+        default:
+          llvm_unreachable("unexpected number of passes");
+        }
+      }
+      return NeedWaitStates;
+    };
     int NeedWaitStates = 0;
     if (OpNo == SrcCIdx) {
       if (!SIInstrInfo::isDGEMM(Opc) &&
@@ -2898,64 +2979,15 @@ int GCNHazardRecognizer::checkMAIHazards90A(MachineInstr *MI) const {
         else if (ST.hasGFX940Insts() &&
                  TSchedModel.computeInstrLatency(MI1) == 2)
           NeedWaitStates = GFX940_SMFMA4x4WritesVGPRFullSrcCWaitStates;
+
+        // The accumulator forwarding path that allows zero wait states is only
+        // available while the chain stays on a single MFMA. Two different MFMAs
+        // sharing an accumulator need the wait states of a partial overlap.
+        if (ST.hasGFX940Insts() && !isSameMFMA(Opc, Opc1))
+          NeedWaitStates =
+              std::max(NeedWaitStates, GetOverlappedSrcCWaitStates());
       } else {
-        switch (Opc1) {
-        case AMDGPU::V_MFMA_F64_16X16X4F64_e64:
-        case AMDGPU::V_MFMA_F64_16X16X4F64_vgprcd_e64:
-        case AMDGPU::V_MFMA_F64_16X16X4F64_mac_e64:
-        case AMDGPU::V_MFMA_F64_16X16X4F64_mac_vgprcd_e64:
-          if (!TII.isXDL(*MI))
-            NeedWaitStates =
-                ST.hasGFX950Insts()
-                    ? GFX950_DMFMA16x16WritesVGPROverlappedSrcCWaitStates
-                    : DMFMA16x16WritesVGPROverlappedSrcCWaitStates;
-          break;
-        case AMDGPU::V_MFMA_F64_4X4X4F64_e64:
-        case AMDGPU::V_MFMA_F64_4X4X4F64_vgprcd_e64:
-          if (!TII.isXDL(*MI))
-            NeedWaitStates = DMFMA4x4WritesVGPROverlappedSrcCWaitStates;
-          break;
-        default:
-          int NumPasses = TSchedModel.computeInstrLatency(MI1);
-          if (ST.hasGFX940Insts()) {
-            if (TII.isXDL(*MI) && !TII.isXDL(*MI1))
-              break;
-
-            NeedWaitStates =
-                TII.isXDL(*MI1)
-                    ? (TII.isXDL(*MI)
-                           ? GFX940_XDL_N_PassWritesVGPROverlappedXDLOrSMFMASrcCWaitStates(
-                                 NumPasses, ST.hasGFX950Insts())
-                           : GFX940_XDL_N_PassWritesVGPROverlappedSGEMMDGEMMSrcCWaitStates(
-                                 NumPasses, ST.hasGFX950Insts()))
-                    : GFX940_SMFMA_N_PassWritesVGPROverlappedSMFMASrcCWaitStates(
-                          NumPasses);
-            break;
-          }
-
-          switch (NumPasses) {
-          case 2:
-            NeedWaitStates =
-                SIInstrInfo::isDGEMM(Opc)
-                    ? SMFMA4x4WritesVGPROverlappedDMFMASrcCWaitStates
-                    : SMFMA4x4WritesVGPROverlappedSMFMASrcCWaitStates;
-            break;
-          case 8:
-            NeedWaitStates =
-                SIInstrInfo::isDGEMM(Opc)
-                    ? SMFMA16x16WritesVGPROverlappedDMFMASrcCWaitStates
-                    : SMFMA16x16WritesVGPROverlappedSMFMASrcCWaitStates;
-            break;
-          case 16:
-            NeedWaitStates =
-                SIInstrInfo::isDGEMM(Opc)
-                    ? SMFMA32x32WritesVGPROverlappedDMFMASrcCWaitStates
-                    : SMFMA32x32WritesVGPROverlappedSMFMASrcCWaitStates;
-            break;
-          default:
-            llvm_unreachable("unexpected number of passes");
-          }
-        }
+        NeedWaitStates = GetOverlappedSrcCWaitStates();
       }
     } else {
       switch (Opc1) {

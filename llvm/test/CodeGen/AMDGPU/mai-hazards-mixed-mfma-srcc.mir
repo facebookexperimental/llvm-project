@@ -1,0 +1,32 @@
+# RUN: llc -mtriple=amdgcn -mcpu=gfx942 -verify-machineinstrs -run-pass post-RA-hazard-rec %s -o - | FileCheck -check-prefixes=GCN,GFX942 %s
+# RUN: llc -mtriple=amdgcn -mcpu=gfx950 -verify-machineinstrs -run-pass post-RA-hazard-rec %s -o - | FileCheck -check-prefixes=GCN,GFX950 %s
+
+# Back-to-back SrcC forwarding without wait states only works while the
+# accumulator chain stays on one MFMA. When a different MFMA reads the previous
+# MFMA's result as SrcC, even through exactly the same registers, it needs the
+# wait states of an overlapped SrcC read.
+
+# GCN-LABEL: name: same_mfma_full_srcc
+# GCN:      V_MFMA_F32_16X16X16F16_vgprcd_e64
+# GCN-NEXT: V_MFMA_F32_16X16X16F16_vgprcd_e64
+name:            same_mfma_full_srcc
+body:             |
+  bb.0:
+    $vgpr0_vgpr1_vgpr2_vgpr3 = V_MFMA_F32_16X16X16F16_vgprcd_e64 $vgpr12_vgpr13, $vgpr14_vgpr15, $vgpr0_vgpr1_vgpr2_vgpr3, 0, 0, 0, implicit $mode, implicit $exec
+    $vgpr0_vgpr1_vgpr2_vgpr3 = V_MFMA_F32_16X16X16F16_vgprcd_e64 $vgpr12_vgpr13, $vgpr14_vgpr15, $vgpr0_vgpr1_vgpr2_vgpr3, 0, 0, 0, implicit $mode, implicit $exec
+    S_ENDPGM 0
+...
+
+# A 2-pass MFMA feeding a different MFMA's SrcC through the same registers.
+# GCN-LABEL: name: mfma_4x4_then_16x16_full_srcc
+# GCN:      V_MFMA_F32_4X4X4F16_vgprcd_e64
+# GFX942-NEXT: S_NOP 2
+# GFX950-NEXT: S_NOP 3
+# GCN-NEXT: V_MFMA_F32_16X16X16F16_vgprcd_e64
+name:            mfma_4x4_then_16x16_full_srcc
+body:             |
+  bb.0:
+    $vgpr0_vgpr1_vgpr2_vgpr3 = V_MFMA_F32_4X4X4F16_vgprcd_e64 $vgpr12_vgpr13, $vgpr14_vgpr15, $vgpr0_vgpr1_vgpr2_vgpr3, 0, 0, 0, implicit $mode, implicit $exec
+    $vgpr0_vgpr1_vgpr2_vgpr3 = V_MFMA_F32_16X16X16F16_vgprcd_e64 $vgpr12_vgpr13, $vgpr14_vgpr15, $vgpr0_vgpr1_vgpr2_vgpr3, 0, 0, 0, implicit $mode, implicit $exec
+    S_ENDPGM 0
+...
