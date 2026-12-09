@@ -431,6 +431,7 @@ private:
   std::unique_ptr<DominatorTree> ScrubbedDT;
   std::unique_ptr<AssumptionCache> ScrubbedAC;
   DenseMap<const Instruction *, bool> ScrubbedDisjointCache;
+  mutable unsigned NumSCEVDiffs = 0;
 
   // Map from SCEV to instructions that represent the value,
   // instructions are sorted in depth-first order.
@@ -701,6 +702,14 @@ static bool isSafeToFactorGepIndex(const Value *Idx, GetElementPtrInst *GEP,
   return !isSignExtendedGepIndex(Idx, GEP, DL) || !mayHaveSignedWrap(Idx);
 }
 
+// Cap on the combined SCEV expression size for which SLSR will compute a
+// Base/StrideDelta difference. getMinusSCEV on huge SCEVs (GPU kernels with
+// fully unrolled addressing routinely produce them) is prohibitively expensive
+// (SCEV FoldingSet uniquing churn) and almost never yields a delta that folds
+// into an addressing mode, so skip it. Typical addressing SCEVs are a handful
+// of nodes; this only bites on pathological ones.
+static const unsigned MaxSCEVDifferenceSize = 64;
+
 Value *StraightLineStrengthReduce::getDelta(const Candidate &C,
                                             const Candidate &Basis,
                                             Candidate::DKind K) const {
@@ -716,6 +725,18 @@ Value *StraightLineStrengthReduce::getDelta(const Candidate &C,
     const SCEV *BasisPart =
         (K == Candidate::BaseDelta) ? Basis.Base : Basis.StrideSCEV;
     const SCEV *CandPart = (K == Candidate::BaseDelta) ? C.Base : C.StrideSCEV;
+    if (CandPart->getExpressionSize() + BasisPart->getExpressionSize() >
+        MaxSCEVDifferenceSize)
+      return nullptr;
+    // The candidate-basis search is quadratic, and huge functions (GPU kernels
+    // with fully unrolled addressing) can otherwise burn millions of
+    // getMinusSCEV calls. Pairs are visited closest-first, so capping the
+    // differences per function keeps the most valuable ones. Past the budget,
+    // candidates fall back to the cheap IndexDelta (APInt) search, as the
+    // pre-rewrite SLSR did.
+    if (NumSCEVDiffs >= Opts.slsr_max_scev_differences)
+      return nullptr;
+    ++NumSCEVDiffs;
     ++NumSCEVCandidateBasisDifferences;
     const SCEV *Diff = SE->getMinusSCEV(CandPart, BasisPart);
     return getNearestValueOfSCEV(Diff, C.Ins);
@@ -1048,6 +1069,9 @@ auto StraightLineStrengthReduce::compressPath(Candidate &C,
                                 cast<GetElementPtrInst>(NextRoot->Ins), DL))
       break;
 
+    if (CandPart->getExpressionSize() + BasisPart->getExpressionSize() >
+        MaxSCEVDifferenceSize)
+      break;
     ++NumSCEVCandidateBasisDifferences;
     if (auto DeltaVal =
             dyn_cast<SCEVConstant>(SE->getMinusSCEV(CandPart, BasisPart))) {

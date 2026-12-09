@@ -585,6 +585,8 @@ defm : BoolField<"sroa-skip-mem2reg", "false", "">;
 // Only for testing.
 defm : BoolField<"enable-poison-reuse-guard", "true",
   "Enable poison-reuse guard">;
+defm : ValueField<"slsr-max-scev-differences", "unsigned", "4096",
+  "Max candidate-basis SCEV differences per function">;
 
 // StructurizeCFG.cpp
 defm : OptionalBoolField<"structurizecfg-skip-uniform-regions",
