@@ -31,6 +31,12 @@ using namespace llvm;
 #define GET_REGINFO_TARGET_DESC
 #include "AMDGPUGenRegisterInfo.inc"
 
+static cl::opt<unsigned> AntiHintOccMode(
+    "amdgpu-anti-hint-occ-mode", cl::Hidden, cl::init(3),
+    cl::desc("0: protect current occupancy; 1: skip the current-occupancy "
+             "cutoff above the recorded occupancy; 2: also budget by the "
+             "recorded occupancy; 3: also drop the 80% recorded-occupancy cutoff"));
+
 static cl::opt<bool> EnableSpillSGPRToVGPR(
   "amdgpu-spill-sgpr-to-vgpr",
   cl::desc("Enable spilling SGPRs to VGPRs"),
@@ -4367,11 +4373,19 @@ bool SIRegisterInfo::shouldApplyAntiHints(
   unsigned MaxVGPRsCutOffForCurrentOccupancy =
       (MaxVGPRsForCurrentOccupancy * 95) / 100;
 
-  if (NumAllocatedVGPRs >= MaxVGPRsCutOffForRecordedMaxOccupancy) {
+  if (AntiHintOccMode < 3 &&
+      NumAllocatedVGPRs >= MaxVGPRsCutOffForRecordedMaxOccupancy) {
     LLVM_DEBUG(dbgs() << "anti-hints: not applied, at or above the "
                       << MaxVGPRsCutOffForRecordedMaxOccupancy
                       << " VGPR cutoff for RecordedMaxOccupancy\n");
     return false;
+  }
+
+  if (AntiHintOccMode >= 1 && CurrentOccupancy > RecordedMaxOccupancy) {
+    if (AntiHintOccMode >= 2)
+      MaxVGPRsForCurrentOccupancy =
+          ST.getMaxNumVGPRs(RecordedMaxOccupancy, DynamicVGPRBlockSize);
+    return true;
   }
 
   if (NumAllocatedVGPRs >= MaxVGPRsCutOffForCurrentOccupancy) {
