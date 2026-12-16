@@ -15,7 +15,9 @@
 #include "AMDGPUWaitcntUtils.h"
 #include "GCNSubtarget.h"
 #include "SIInstrInfo.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -23,6 +25,8 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/CodeGen/MachinePostDominators.h"
+#include "llvm/ADT/PostOrderIterator.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 #include <optional>
 
@@ -30,7 +34,147 @@ using namespace llvm;
 
 #define DEBUG_TYPE "si-insert-waitcnts"
 
+static cl::opt<bool> BalanceWaitsRequirePending(
+    "amdgpu-balance-waits-require-pending",
+    cl::desc("Only pad an arm if an older VM counter event may be in flight at "
+             "the branch and is waited on after the join, so that the padding "
+             "can relax a wait"),
+    cl::init(true), cl::Hidden);
+
 namespace {
+
+/// May-be-pending VM counter events at a program point, before waitcnt
+/// insertion: the register units written by loads whose results have not been
+/// read yet (any read forces a wait for that load).
+struct PendingState {
+  SmallSetVector<unsigned, 16> Units;
+  /// Events without a destination (stores, BUFFER_INV) do not end when a
+  /// register is read, so only count them.
+  bool Unregistered = false;
+
+  bool any() const { return !Units.empty() || Unregistered; }
+
+  bool merge(const PendingState &O) {
+    bool Changed = false;
+    for (unsigned U : O.Units)
+      Changed |= Units.insert(U);
+    if (O.Unregistered && !Unregistered)
+      Unregistered = Changed = true;
+    return Changed;
+  }
+};
+
+/// Forward may-analysis of pending VM counter events, used to decide whether
+/// padding an arm can relax any wait.
+class PendingEvents {
+  const SIRegisterInfo &TRI;
+  const AMDGPU::IsaVersion IV;
+  DenseMap<const MachineBasicBlock *, PendingState> Out;
+
+public:
+  PendingEvents(MachineFunction &MF)
+      : TRI(*MF.getSubtarget<GCNSubtarget>().getRegisterInfo()),
+        IV(AMDGPU::getIsaVersion(MF.getSubtarget<GCNSubtarget>().getCPU())) {
+    ReversePostOrderTraversal<MachineFunction *> RPOT(&MF);
+    bool Changed = true;
+    while (Changed) {
+      Changed = false;
+      for (MachineBasicBlock *MBB : RPOT) {
+        PendingState S = in(*MBB);
+        for (const MachineInstr &MI : *MBB)
+          transfer(S, MI);
+        Changed |= Out[MBB].merge(S);
+      }
+    }
+  }
+
+  PendingState in(const MachineBasicBlock &MBB) const {
+    PendingState S;
+    for (const MachineBasicBlock *P : MBB.predecessors())
+      if (auto It = Out.find(P); It != Out.end())
+        S.merge(It->second);
+    return S;
+  }
+
+  /// Does \p MI read a register unit of \p Units?
+  bool reads(const MachineInstr &MI,
+             const SmallSetVector<unsigned, 16> &Units) const {
+    if (Units.empty())
+      return false;
+    for (const MachineOperand &MO : MI.all_uses())
+      if (MO.getReg().isPhysical())
+        for (MCRegUnit U : TRI.regunits(MO.getReg().asMCReg()))
+          if (Units.count(static_cast<unsigned>(U)))
+            return true;
+    return false;
+  }
+
+  void transfer(PendingState &S, const MachineInstr &MI) const {
+    unsigned Opc = MI.getOpcode();
+    if (Opc == AMDGPU::S_WAITCNT || Opc == AMDGPU::S_WAITCNT_soft) {
+      AMDGPU::Waitcnt W =
+          AMDGPU::decodeWaitcnt(IV, MI.getOperand(0).getImm());
+      if (W.get(AMDGPU::LOAD_CNT) == 0)
+        S = PendingState();
+      return;
+    }
+    if (MI.isCall() || MI.isReturn()) {
+      S = PendingState();
+      return;
+    }
+    // A read of a pending result waits for it. In-order completion also
+    // completes older events, but which events are older is not tracked, so
+    // stay conservative and only retire the read event.
+    if (reads(MI, S.Units))
+      for (const MachineOperand &MO : MI.all_uses())
+        if (MO.getReg().isPhysical())
+          for (MCRegUnit U : TRI.regunits(MO.getReg().asMCReg()))
+            S.Units.remove(static_cast<unsigned>(U));
+
+    if (!SIInstrInfo::usesVM_CNT(MI))
+      return;
+    bool HasDef = false;
+    for (const MachineOperand &MO : MI.all_defs())
+      if (MO.getReg().isPhysical()) {
+        HasDef = true;
+        for (MCRegUnit U : TRI.regunits(MO.getReg().asMCReg()))
+          S.Units.insert(static_cast<unsigned>(U));
+      }
+    if (!HasDef)
+      S.Unregistered = true;
+  }
+
+  /// Padding the edges bypassing \p Arm can only relax a wait if an event
+  /// older than the arm's may be in flight when the branch is taken. If the
+  /// join's first read of any pending result also reads a result of the arm,
+  /// that wait covers all older events anyway.
+  bool mayRelaxWait(const MachineBasicBlock &Arm) const {
+    for (const MachineBasicBlock *Branch : Arm.predecessors()) {
+      auto It = Out.find(Branch);
+      if (It == Out.end() || !It->second.any())
+        return false;
+    }
+
+    const MachineBasicBlock *Join = Arm.getSingleSuccessor();
+    if (!Join)
+      return true;
+
+    // Results written in the arm, and results pending from before the branch.
+    PendingState ArmState;
+    for (const MachineInstr &MI : Arm)
+      transfer(ArmState, MI);
+    PendingState Older = in(Arm);
+    for (const MachineInstr &MI : *Join) {
+      // A read of an arm result waits for the youngest events, which covers
+      // the older ones, too, whether or not the arm was taken.
+      if (reads(MI, ArmState.Units))
+        return false;
+      if (reads(MI, Older.Units))
+        return true;
+    }
+    return true;
+  }
+};
 
 [[maybe_unused]] void printIgnored(const MachineBasicBlock &Arm,
                                    StringRef Reason) {
@@ -157,9 +301,11 @@ AMDGPU::CounterPaddingResult AMDGPU::expandCounterPaddingHints(
   MapVector<std::pair<MachineBasicBlock *, MachineBasicBlock *>, PaddingRequest>
       Requests;
   CounterPaddingResult Result;
+  std::optional<PendingEvents> Pending;
   for (MachineBasicBlock &MBB : MF) {
     // The edges to pad only depend on the arm, so look them up lazily, once.
     std::optional<std::optional<PaddingEdges>> Edges;
+    std::optional<bool> MayRelax;
     for (const MachineInstr &MI : MBB.instrs()) {
       if (!any_of(MI.memoperands(), [](const MachineMemOperand *MMO) {
             return MMO->getFlags() & MOBalanceWaits;
@@ -176,6 +322,17 @@ AMDGPU::CounterPaddingResult AMDGPU::expandCounterPaddingHints(
         Edges = getCounterPaddingEdges(MBB, MLI);
       if (!*Edges)
         continue;
+      if (BalanceWaitsRequirePending) {
+        if (!MayRelax) {
+          if (!Pending)
+            Pending.emplace(MF);
+          MayRelax = Pending->mayRelaxWait(MBB);
+          if (!*MayRelax)
+            LLVM_DEBUG(printIgnored(MBB, "padding cannot relax a wait"));
+        }
+        if (!*MayRelax)
+          continue;
+      }
       for (const PaddingEdge &E : **Edges) {
         auto [It, Inserted] = Requests.try_emplace(
             {E.From, E.To}, PaddingRequest{E.PadInTo, 1, MI.getDebugLoc()});
