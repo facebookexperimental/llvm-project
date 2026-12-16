@@ -83,6 +83,12 @@ static cl::opt<unsigned>
                          cl::desc("Lookback window for VA_VDST anti-hints."),
                          cl::init(32));
 
+static cl::opt<bool> CoexecSymmetric(
+    "amdgpu-anti-hints-coexec-symmetric", cl::Hidden,
+    cl::desc("Make the WMMA A/B WAR, WMMA WAW and TRANS WAR anti-hints "
+             "symmetric, so they apply whichever register is allocated first."),
+    cl::init(false));
+
 static cl::opt<unsigned>
     AddrAntiHintWindow("amdgpu-addr-anti-hint-window", cl::Hidden,
                        cl::desc("Number of later memory instructions an "
@@ -749,15 +755,23 @@ private:
       if (!Ctx.LIS->hasInterval(ProducerReg))
         return;
       const LiveInterval &ProducerLI = Ctx.LIS->getInterval(ProducerReg);
-      // Skip a live producer reg.
-      if (ProducerLI.liveAt(Slot))
+      // Skip a producer reg that is fully live: it interferes with the
+      // consumer anyway. With subregister liveness, lanes that are already
+      // dead can still be reused by the consumer.
+      if (ProducerLI.liveAt(Slot) &&
+          (!ProducerLI.hasSubRanges() ||
+           llvm::all_of(ProducerLI.subranges(),
+                        [&](const LiveInterval::SubRange &SR) {
+                          return SR.liveAt(Slot);
+                        })))
         return;
       for (Register ConsumerReg : ConsumerRegs) {
         if (ConsumerReg == ProducerReg || isCopyOf(ConsumerReg, ProducerReg))
           continue;
 
         Ctx.MRI->addRegAllocationAntiHints(ConsumerReg, ProducerReg);
-        if (CT.Direction == AntiHintDirection::Symmetric)
+        if (CT.Direction == AntiHintDirection::Symmetric ||
+            (CoexecSymmetric && SIInstrInfo::isVALU(MI)))
           Ctx.MRI->addRegAllocationAntiHints(ProducerReg, ConsumerReg);
         LLVM_DEBUG(
             dbgs() << "anti-hint: keep " << printReg(ProducerReg, Ctx.TRI)
