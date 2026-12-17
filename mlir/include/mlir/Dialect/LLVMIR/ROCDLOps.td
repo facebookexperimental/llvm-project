@@ -146,6 +146,7 @@ def ROCDL_Dialect : Dialect {
      "::mlir::BoolAttr":$unsafe_fp_atomics,
      // Correspond to LLVM metadata of the same name
      "::mlir::UnitAttr":$last_use,
+     "::mlir::UnitAttr":$balance_waits,
      "::mlir::UnitAttr":$no_remote_memory,
      "::mlir::UnitAttr":$no_fine_grained_memory,
      "::mlir::UnitAttr":$ignore_denormal_mode

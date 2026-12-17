@@ -10302,6 +10302,7 @@ SIInstrInfo::getSerializableMachineMemOperandTargetFlags() const {
           {MOLastUse, "amdgpu-last-use"},
           {MOCooperative, "amdgpu-cooperative"},
           {MOThreadPrivate, "amdgpu-thread-private"},
+          {MOBalanceWaits, "amdgpu-balance-waits"},
       };
 
   return ArrayRef(TargetFlags);
