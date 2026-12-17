@@ -28,16 +28,19 @@
 #include "GCNSubtarget.h"
 #include "MCTargetDesc/AMDGPUMCTargetDesc.h"
 #include "SIMachineFunctionInfo.h"
+#include "SIWaitcntPadding.h"
 #include "Utils/AMDGPUBaseInfo.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/Analysis/AliasAnalysis.h"
+#include "llvm/CodeGen/MachineDominators.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/CodeGen/MachinePassManager.h"
 #include "llvm/CodeGen/MachinePostDominators.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/OptBisect.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Support/DebugCounter.h"
 #include "llvm/TargetParser/AMDGPUTargetParser.h"
@@ -535,9 +538,11 @@ class SIInsertWaitcnts {
   DenseMap<const Value *, MachineBasicBlock *> SLoadAddresses;
   DenseMap<MachineBasicBlock *, PreheaderFlushFlags> PreheadersToFlush;
   MachineLoopInfo &MLI;
+  MachineDominatorTree *MDT;
   MachinePostDominatorTree &PDT;
   AliasAnalysis *AA = nullptr;
   MachineFunction &MF;
+  bool SkipPadding;
 
   struct BlockInfo {
     std::unique_ptr<WaitcntBrackets> Incoming;
@@ -564,6 +569,7 @@ class SIInsertWaitcnts {
   DenseMap<MachineInstr *, bool> EndPgmInsts;
 
   AMDGPU::HardwareLimits Limits;
+  bool ChangedCFG = false;
 
 public:
   const GCNSubtarget &ST;
@@ -574,17 +580,19 @@ public:
   AMDGPU::InstCounterType MaxCounter;
   bool IsExpertMode = false;
 
-  SIInsertWaitcnts(MachineLoopInfo &MLI, MachinePostDominatorTree &PDT,
-                   AliasAnalysis *AA, MachineFunction &MF)
-      : MLI(MLI), PDT(PDT), AA(AA), MF(MF), ST(MF.getSubtarget<GCNSubtarget>()),
-        TII(*ST.getInstrInfo()), TRI(TII.getRegisterInfo()),
-        MRI(MF.getRegInfo()) {
+  SIInsertWaitcnts(MachineLoopInfo &MLI, MachineDominatorTree *MDT,
+                   MachinePostDominatorTree &PDT, AliasAnalysis *AA,
+                   MachineFunction &MF, bool SkipPadding)
+      : MLI(MLI), MDT(MDT), PDT(PDT), AA(AA), MF(MF), SkipPadding(SkipPadding),
+        ST(MF.getSubtarget<GCNSubtarget>()), TII(*ST.getInstrInfo()),
+        TRI(TII.getRegisterInfo()), MRI(MF.getRegInfo()) {
     (void)ForceExpCounter;
     (void)ForceLgkmCounter;
     (void)ForceVMCounter;
   }
 
   const AMDGPU::HardwareLimits &getLimits() const { return Limits; }
+  bool changedCFG() const { return ChangedCFG; }
 
   PreheaderFlushFlags getPreheaderFlushFlags(MachineLoop *ML,
                                              const WaitcntBrackets &Brackets);
@@ -1092,9 +1100,12 @@ public:
   }
 
   void getAnalysisUsage(AnalysisUsage &AU) const override {
-    AU.setPreservesCFG();
     AU.addRequired<MachineLoopInfoWrapperPass>();
     AU.addRequired<MachinePostDominatorTreeWrapperPass>();
+    AU.addUsedIfAvailable<MachineDominatorTreeWrapperPass>();
+    AU.addPreserved<MachineLoopInfoWrapperPass>();
+    AU.addPreserved<MachineDominatorTreeWrapperPass>();
+    AU.addPreserved<MachinePostDominatorTreeWrapperPass>();
     AU.addUsedIfAvailable<AAResultsWrapperPass>();
     AU.addPreserved<AAResultsWrapperPass>();
     MachineFunctionPass::getAnalysisUsage(AU);
@@ -3773,30 +3784,49 @@ SIInsertWaitcnts::getPreheaderFlushFlags(MachineLoop *ML,
 
 bool SIInsertWaitcntsLegacy::runOnMachineFunction(MachineFunction &MF) {
   auto &MLI = getAnalysis<MachineLoopInfoWrapperPass>().getLI();
+  auto *MDTWrapper = getAnalysisIfAvailable<MachineDominatorTreeWrapperPass>();
+  MachineDominatorTree *MDT = MDTWrapper ? &MDTWrapper->getDomTree() : nullptr;
   auto &PDT =
       getAnalysis<MachinePostDominatorTreeWrapperPass>().getPostDomTree();
   AliasAnalysis *AA = nullptr;
   if (auto *AAR = getAnalysisIfAvailable<AAResultsWrapperPass>())
     AA = &AAR->getAAResults();
 
-  return SIInsertWaitcnts(MLI, PDT, AA, MF).run();
+  // Waitcnt insertion is required, but counter padding is an optimization.
+  bool SkipPadding = skipFunction(MF.getFunction());
+  return SIInsertWaitcnts(MLI, MDT, PDT, AA, MF, SkipPadding).run();
 }
 
 PreservedAnalyses
 SIInsertWaitcntsPass::run(MachineFunction &MF,
                           MachineFunctionAnalysisManager &MFAM) {
   auto &MLI = MFAM.getResult<MachineLoopAnalysis>(MF);
+  auto *MDT = MFAM.getCachedResult<MachineDominatorTreeAnalysis>(MF);
   auto &PDT = MFAM.getResult<MachinePostDominatorTreeAnalysis>(MF);
   auto *AA = MFAM.getResult<FunctionAnalysisManagerMachineFunctionProxy>(MF)
                  .getManager()
                  .getCachedResult<AAManager>(MF.getFunction());
 
-  if (!SIInsertWaitcnts(MLI, PDT, AA, MF).run())
+  // Waitcnt insertion is required, but counter padding is an optimization.
+  // This base predates shouldSkipOptimizationForOptBisect, so query the gate
+  // directly.
+  const Function &F = MF.getFunction();
+  const OptPassGate &Gate = F.getContext().getOptPassGate();
+  bool SkipPadding =
+      F.hasOptNone() ||
+      (Gate.isEnabled() && !Gate.shouldRunPass(name(), F.getName()));
+  SIInsertWaitcnts Impl(MLI, MDT, PDT, AA, MF, SkipPadding);
+  if (!Impl.run())
     return PreservedAnalyses::all();
 
-  return getMachineFunctionPassPreservedAnalyses()
-      .preserveSet<CFGAnalyses>()
-      .preserve<AAManager>();
+  auto PA = getMachineFunctionPassPreservedAnalyses();
+  if (Impl.changedCFG())
+    PA.preserve<MachineLoopAnalysis>()
+        .preserve<MachineDominatorTreeAnalysis>()
+        .preserve<MachinePostDominatorTreeAnalysis>();
+  else
+    PA.preserveSet<CFGAnalyses>();
+  return PA.preserve<AAManager>();
 }
 
 bool SIInsertWaitcnts::run() {
@@ -3828,7 +3858,17 @@ bool SIInsertWaitcnts::run() {
 
   SmemAccessCounter = getCounterFromEvent(SMEM_ACCESS);
 
+  // Materialize padding before taking any entry or exit score snapshots, so the
+  // ordinary solver sees every real counter event from its first sweep. When
+  // padding is skipped or unsupported, amdgpu.balance_waits is ignored.
+  // BUFFER_INV requires gfx940+ on this base.
   bool Modified = false;
+  if (!SkipPadding && ST.hasGFX940Insts()) {
+    AMDGPU::CounterPaddingResult Padding =
+        AMDGPU::expandCounterPaddingHints(MF, MLI, MDT, PDT, Limits);
+    ChangedCFG |= Padding.ChangedCFG;
+    Modified |= Padding.Changed;
+  }
 
   MachineBasicBlock &EntryBB = MF.front();
 
