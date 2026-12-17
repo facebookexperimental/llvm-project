@@ -1965,6 +1965,41 @@ llvm.func @rocdl_last_use(%ptr: !llvm.ptr<1>) -> i32 {
   llvm.return %ret : i32
 }
 
+llvm.func @rocdl_balance_waits(%ptr: !llvm.ptr<1>) -> i32 {
+  // CHECK-LABEL: @rocdl_balance_waits
+  // CHECK: %[[ret:.+]] = load
+  // CHECK-SAME: !mem.cache_hint ![[$BALANCE_WAITS:[0-9]+]]
+  // CHECK: ret i32 %[[ret]]
+  %ret = llvm.load %ptr {rocdl.balance_waits} : !llvm.ptr<1> -> i32
+  llvm.return %ret : i32
+}
+
+llvm.func @rocdl_balance_waits_async(%src: !llvm.ptr<1>, %rsrc: !llvm.ptr<8>, %dst: !llvm.ptr<3>) {
+  // CHECK-LABEL: @rocdl_balance_waits_async
+  // CHECK: call void @llvm.amdgcn.global.load.async.lds(
+  // CHECK-SAME: !mem.cache_hint ![[$BALANCE_WAITS]]
+  rocdl.global.load.async.lds %src, %dst, 4, 0, 0 {rocdl.balance_waits} : !llvm.ptr<1>, !llvm.ptr<3>
+  %size = llvm.mlir.constant(4 : i32) : i32
+  %zero = llvm.mlir.constant(0 : i32) : i32
+  // CHECK: call void @llvm.amdgcn.raw.ptr.buffer.load.async.lds(
+  // CHECK-SAME: !mem.cache_hint ![[$BALANCE_WAITS]]
+  rocdl.raw.ptr.buffer.load.async.lds %rsrc, %dst, %size, %zero, %zero, %zero, %zero {rocdl.balance_waits}
+  llvm.return
+}
+
+llvm.func @balance_waits_callee(!llvm.ptr)
+llvm.func @rocdl_balance_waits_ignored_calls(%ptr: !llvm.ptr) -> i1 {
+  // CHECK-LABEL: @rocdl_balance_waits_ignored_calls
+  // CHECK: call void @balance_waits_callee(
+  // CHECK-NOT: !mem.cache_hint
+  // CHECK: call i1 @llvm.amdgcn.is.shared(
+  // CHECK-NOT: !mem.cache_hint
+  // CHECK: ret i1
+  llvm.call @balance_waits_callee(%ptr) {rocdl.balance_waits} : (!llvm.ptr) -> ()
+  %ret = llvm.call_intrinsic "llvm.amdgcn.is.shared"(%ptr) {rocdl.balance_waits} : (!llvm.ptr) -> i1
+  llvm.return %ret : i1
+}
+
 llvm.func @test_fmed3_f16(%arg0: f16, %arg1: f16, %arg2: f16) -> f16 {
   // CHECK-LABEL: define half @test_fmed3_f16(half %0, half %1, half %2)
   %0 = rocdl.fmed3 %arg0, %arg1, %arg2 : f16
@@ -2233,5 +2268,7 @@ llvm.func @rocdl_dot_fp8_family(%i32: i32, %f32: f32) -> f32 {
 // CHECK-DAG: attributes #[[$KNOWN_BLOCK_SIZE_ATTRS]] = { "amdgpu-flat-work-group-size"="128,128"
 // CHECK-DAG: attributes #[[$KERNEL_NO_UNIFORM_WORK_GROUPS_ATTRS]] = { "amdgpu-flat-work-group-size"="1,256" }
 // CHECK-DAG: ![[$REQD_WORK_GROUP_SIZE]] = !{i32 16, i32 4, i32 2}
+// CHECK-DAG: ![[$BALANCE_WAITS]] = !{i32 0, ![[$BALANCE_WAITS_HINT:[0-9]+]]}
+// CHECK-DAG: ![[$BALANCE_WAITS_HINT]] = !{!"amdgpu.balance_waits", i32 1}
 // CHECK-DAG: attributes #[[$KERNEL_WAVES_PER_EU_ATTR]] = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-waves-per-eu"="2" "uniform-work-group-size" }
 // CHECK-DAG: attributes #[[$KERNEL_UNSAFE_FP_ATOMICS_ATTR]] = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-unsafe-fp-atomics"="true" "uniform-work-group-size" }
