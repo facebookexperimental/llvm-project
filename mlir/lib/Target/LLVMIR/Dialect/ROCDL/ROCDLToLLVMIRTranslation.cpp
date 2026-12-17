@@ -18,14 +18,101 @@
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
 
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Metadata.h"
 #include "llvm/Support/raw_ostream.h"
 #include <cstdint>
 
 using namespace mlir;
 using namespace mlir::LLVM;
 using mlir::LLVM::detail::createIntrinsicCall;
+
+// Local equivalents of llvm::getMemCacheHint/setMemCacheHint from
+// llvm/IR/MemCacheHint.h (llvm/llvm-project#242154), which is newer than this
+// tree's base.
+static llvm::MDNode *getMemCacheHint(const llvm::Instruction &inst,
+                                     unsigned operandNo) {
+  llvm::MDNode *md = inst.getMetadata(llvm::LLVMContext::MD_mem_cache_hint);
+  if (!md)
+    return nullptr;
+  for (unsigned idx = 0; idx + 1 < md->getNumOperands(); idx += 2)
+    if (llvm::mdconst::extract<llvm::ConstantInt>(md->getOperand(idx))
+            ->getZExtValue() == operandNo)
+      return llvm::cast<llvm::MDNode>(md->getOperand(idx + 1));
+  return nullptr;
+}
+
+static void setMemCacheHint(llvm::Instruction &inst, unsigned operandNo,
+                            llvm::MDNode *hint) {
+  llvm::LLVMContext &ctx = inst.getContext();
+  SmallVector<std::pair<unsigned, llvm::MDNode *>, 2> entries;
+  if (llvm::MDNode *md = inst.getMetadata(llvm::LLVMContext::MD_mem_cache_hint))
+    for (unsigned idx = 0; idx + 1 < md->getNumOperands(); idx += 2)
+      entries.emplace_back(
+          llvm::mdconst::extract<llvm::ConstantInt>(md->getOperand(idx))
+              ->getZExtValue(),
+          llvm::cast<llvm::MDNode>(md->getOperand(idx + 1)));
+  auto it = llvm::lower_bound(entries, operandNo,
+                              [](const auto &entry, unsigned operandNo) {
+                                return entry.first < operandNo;
+                              });
+  if (it != entries.end() && it->first == operandNo)
+    it->second = hint;
+  else
+    entries.insert(it, {operandNo, hint});
+  SmallVector<llvm::Metadata *, 4> operands;
+  for (const auto &[index, payload] : entries) {
+    operands.push_back(llvm::ConstantAsMetadata::get(
+        llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), index)));
+    operands.push_back(payload);
+  }
+  inst.setMetadata(llvm::LLVMContext::MD_mem_cache_hint,
+                   llvm::MDNode::get(ctx, operands));
+}
+
+/// Add an `amdgpu.balance_waits` key to the !mem.cache_hint entry of the
+/// pointer operand of a load, store or atomic, or the first pointer argument
+/// of an intrinsic that may read or write memory.
+static void addBalanceWaitsHint(llvm::Instruction &inst) {
+  std::optional<unsigned> ptrIdx;
+  if (auto *load = dyn_cast<llvm::LoadInst>(&inst))
+    ptrIdx = load->getPointerOperandIndex();
+  else if (auto *store = dyn_cast<llvm::StoreInst>(&inst))
+    ptrIdx = store->getPointerOperandIndex();
+  else if (auto *rmw = dyn_cast<llvm::AtomicRMWInst>(&inst))
+    ptrIdx = rmw->getPointerOperandIndex();
+  else if (auto *cmpxchg = dyn_cast<llvm::AtomicCmpXchgInst>(&inst))
+    ptrIdx = cmpxchg->getPointerOperandIndex();
+  else if (auto *call = dyn_cast<llvm::CallBase>(&inst)) {
+    if (call->getIntrinsicID() == llvm::Intrinsic::not_intrinsic ||
+        !call->mayReadOrWriteMemory())
+      return;
+    for (auto [idx, arg] : llvm::enumerate(call->args()))
+      if (arg->getType()->isPointerTy()) {
+        ptrIdx = idx;
+        break;
+      }
+  }
+  if (!ptrIdx)
+    return;
+
+  llvm::LLVMContext &ctx = inst.getContext();
+  llvm::MDString *key = llvm::MDString::get(ctx, "amdgpu.balance_waits");
+  SmallVector<llvm::Metadata *> entries;
+  if (llvm::MDNode *hint = getMemCacheHint(inst, *ptrIdx)) {
+    for (const llvm::MDOperand &op : hint->operands())
+      if (op.get() == key)
+        return;
+    llvm::append_range(entries, hint->operands());
+  }
+  entries.push_back(key);
+  entries.push_back(llvm::ConstantAsMetadata::get(
+      llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), 1)));
+  setMemCacheHint(inst, *ptrIdx, llvm::MDNode::get(ctx, entries));
+}
 
 namespace {
 /// Implementation of the dialect interface that converts operations belonging
@@ -244,6 +331,10 @@ public:
     if (dialect->getLastUseAttrHelper().getName() == attribute.getName()) {
       for (llvm::Instruction *i : instructions)
         i->setMetadata("amdgpu.last.use", llvm::MDNode::get(llvmContext, {}));
+    }
+    if (dialect->getBalanceWaitsAttrHelper().getName() == attribute.getName()) {
+      for (llvm::Instruction *i : instructions)
+        addBalanceWaitsHint(*i);
     }
     if (dialect->getNoRemoteMemoryAttrHelper().getName() ==
         attribute.getName()) {
