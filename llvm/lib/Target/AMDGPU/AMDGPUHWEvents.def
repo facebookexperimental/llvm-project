@@ -54,8 +54,9 @@ AMDGPU_HW_EVENT(ASYNC_WRITE,                31) /* write that uses ASYNC_CNT */
 AMDGPU_HW_EVENT(TENSOR_ACCESS,              32) /* access that uses TENSOR_CNT */
 AMDGPU_HW_EVENT(VGPR_UNORDERED_READ,        33) /* read VGPR source in unordered VALU */
 AMDGPU_HW_EVENT(VGPR_UNORDERED_WRITE,       34) /* write VGPR dest in unordered VALU */
+AMDGPU_HW_EVENT(VA_VDST_UNORDERED_READ,     35) /* unordered read counted by VA_VDST */
 
-AMDGPU_LAST_HW_EVENT(VGPR_UNORDERED_WRITE)
+AMDGPU_LAST_HW_EVENT(VA_VDST_UNORDERED_READ)
 
 
 // clang-format on

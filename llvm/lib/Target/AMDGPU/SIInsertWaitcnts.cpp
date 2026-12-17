@@ -310,7 +310,7 @@ protected:
           HWEvents::TENSOR_ACCESS,
           HWEvents::VGPR_CSMACC_READ | HWEvents::VGPR_DPMACC_READ |
               HWEvents::VGPR_TRANS_READ | HWEvents::VGPR_XDL_READ |
-              HWEvents::VGPR_UNORDERED_READ,
+              HWEvents::VGPR_UNORDERED_READ | HWEvents::VA_VDST_UNORDERED_READ,
           HWEvents::VGPR_CSMACC_WRITE | HWEvents::VGPR_DPMACC_WRITE |
               HWEvents::VGPR_TRANS_WRITE | HWEvents::VGPR_XDL_WRITE |
               HWEvents::VGPR_UNORDERED_WRITE,
@@ -1001,6 +1001,10 @@ void WaitcntBrackets::updateByEvent(HWEvents E, MachineInstr &Inst) {
   unsigned Increment = T == AMDGPU::VA_VDST_RD || T == AMDGPU::VA_VDST_WR
                            ? getVAVDSTIncrement(Inst)
                            : 1;
+  // The LD_SCALE half of a scaled WMMA can decrement VA_VDST before an
+  // older VALU completes, even when all pending VALUs are XDL instructions.
+  if (Increment == 2)
+    PendingEvents |= HWEvents::VA_VDST_UNORDERED_READ;
   unsigned CurrScore = UB + Increment;
   if (CurrScore == 0)
     report_fatal_error("InsertWaitcnt score wraparound");
@@ -1746,6 +1750,11 @@ bool WaitcntBrackets::counterOutOfOrder(AMDGPU::InstCounterType T) const {
   constexpr HWEvents Unordered =
       HWEvents::VGPR_UNORDERED_READ | HWEvents::VGPR_UNORDERED_WRITE;
   if ((PendingEvents & Context->getWaitEvents(T) & Unordered).any())
+    return true;
+
+  // A pending LD_SCALE decrements the shared VA_VDST counter out of order.
+  if ((T == AMDGPU::VA_VDST_RD || T == AMDGPU::VA_VDST_WR) &&
+      hasPendingEvent(HWEvents::VA_VDST_UNORDERED_READ))
     return true;
 
   return hasMixedPendingEvents(T);
