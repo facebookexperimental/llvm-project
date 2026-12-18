@@ -57,8 +57,9 @@ AMDGPU_HW_EVENT(VGPR_XDL_ORDERED_READ,      33) /* read VGPR source in XDL order
 AMDGPU_HW_EVENT(VGPR_XDL_ORDERED_WRITE,     34) /* write VGPR dest in XDL ordered w/ Core/Side-MACC for VaVdst */
 AMDGPU_HW_EVENT(VGPR_UNORDERED_READ,        35) /* read VGPR source in unordered VALU */
 AMDGPU_HW_EVENT(VGPR_UNORDERED_WRITE,       36) /* write VGPR dest in unordered VALU */
+AMDGPU_HW_EVENT(VA_VDST_UNORDERED_READ,     37) /* unordered read counted by VA_VDST */
 
-AMDGPU_LAST_HW_EVENT(VGPR_UNORDERED_WRITE)
+AMDGPU_LAST_HW_EVENT(VA_VDST_UNORDERED_READ)
 
 
 // clang-format on
