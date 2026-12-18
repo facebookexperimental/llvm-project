@@ -32,6 +32,34 @@ using namespace llvm;
 
 namespace {
 
+/// Padding a conditional load can help a wait for an older VM event, not
+/// the wait for the load itself. Look for the start of a load sequence.
+bool startsVMSequence(const MachineInstr &FirstHint,
+                      const MachineLoopInfo &MLI) {
+  const MachineBasicBlock &Arm = *FirstHint.getParent();
+  const MachineBasicBlock *Branch = Arm.getSinglePredecessor();
+  if (!Branch || llvm::find_if(Arm.instrs(), SIInstrInfo::usesVM_CNT) !=
+                     FirstHint.getIterator())
+    return false;
+
+  auto HasVMEvent = [](const MachineBasicBlock *MBB) {
+    return any_of(MBB->instrs(), SIInstrInfo::usesVM_CNT);
+  };
+  if (HasVMEvent(Branch))
+    return false;
+  if (Branch->isEntryBlock())
+    return true;
+
+  // A barrier often separates a reduction from its reloads, but doesn't
+  // imply a VM drain. Keep padding for nearby VM events and loop-carried
+  // loads. The waitcnt solver still handles any longer-range dependencies.
+  auto IsBarrier = [](const MachineInstr &MI) {
+    return MI.getOpcode() == AMDGPU::S_BARRIER;
+  };
+  return !MLI.getLoopFor(Branch) && any_of(Branch->instrs(), IsBarrier) &&
+         none_of(Branch->predecessors(), HasVMEvent);
+}
+
 [[maybe_unused]] void printIgnored(const MachineBasicBlock &Arm,
                                    StringRef Reason) {
   dbgs() << "Ignoring amdgpu-balance-waits in " << printMBBReference(Arm)
@@ -172,8 +200,13 @@ AMDGPU::CounterPaddingResult AMDGPU::expandCounterPaddingHints(
         LLVM_DEBUG(printIgnored(MBB, "access does not use the VM counter"));
         continue;
       }
-      if (!Edges)
+      if (!Edges) {
+        if (startsVMSequence(MI, MLI)) {
+          LLVM_DEBUG(printIgnored(MBB, "likely start of a VM load sequence"));
+          break;
+        }
         Edges = getCounterPaddingEdges(MBB, MLI);
+      }
       if (!*Edges)
         continue;
       for (const PaddingEdge &E : **Edges) {
