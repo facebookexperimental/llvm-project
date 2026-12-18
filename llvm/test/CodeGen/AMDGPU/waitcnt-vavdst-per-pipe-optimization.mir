@@ -27,7 +27,7 @@ body: |
     ; GCN-NEXT: early-clobber $vgpr16_vgpr17_vgpr18_vgpr19_vgpr20_vgpr21_vgpr22_vgpr23 = V_WMMA_F32_16X16X32_BF16_w32_twoaddr $vgpr0_vgpr1_vgpr2_vgpr3_vgpr4_vgpr5_vgpr6_vgpr7, $vgpr8_vgpr9_vgpr10_vgpr11_vgpr12_vgpr13_vgpr14_vgpr15, 8, $vgpr16_vgpr17_vgpr18_vgpr19_vgpr20_vgpr21_vgpr22_vgpr23, 0, 0, 0, 0, implicit $exec
     ; GCN-NEXT: $vgpr1 = V_EXP_F32_e32 $vgpr29, implicit $mode, implicit $exec
     ; GCN-NEXT: early-clobber $vgpr16_vgpr17_vgpr18_vgpr19_vgpr20_vgpr21_vgpr22_vgpr23 = V_WMMA_F32_16X16X32_BF16_w32_twoaddr $vgpr0_vgpr1_vgpr2_vgpr3_vgpr4_vgpr5_vgpr6_vgpr7, $vgpr8_vgpr9_vgpr10_vgpr11_vgpr12_vgpr13_vgpr14_vgpr15, 8, $vgpr16_vgpr17_vgpr18_vgpr19_vgpr20_vgpr21_vgpr22_vgpr23, 0, 0, 0, 0, implicit $exec
-    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_3
+    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_7
     ; GCN-NEXT: DS_WRITE_B32_gfx9 $vgpr24, $vgpr30, 0, 0, implicit $exec
     ; GCN-NEXT: S_ENDPGM 0
     $vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec
@@ -62,7 +62,7 @@ body: |
     ; GCN-NEXT: $vgpr25 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
     ; GCN-NEXT: early-clobber $vgpr16_vgpr17_vgpr18_vgpr19_vgpr20_vgpr21_vgpr22_vgpr23 = V_WMMA_F32_16X16X32_BF16_w32_twoaddr $vgpr0_vgpr1_vgpr2_vgpr3_vgpr4_vgpr5_vgpr6_vgpr7, $vgpr8_vgpr9_vgpr10_vgpr11_vgpr12_vgpr13_vgpr14_vgpr15, 8, $vgpr16_vgpr17_vgpr18_vgpr19_vgpr20_vgpr21_vgpr22_vgpr23, 0, 0, 0, 0, implicit $exec
     ; GCN-NEXT: $vgpr0 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
-    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_1
+    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_3
     ; GCN-NEXT: DS_WRITE_B32_gfx9 $vgpr24, $vgpr30, 0, 0, implicit $exec
     ; GCN-NEXT: S_ENDPGM 0
     $vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec
@@ -94,7 +94,7 @@ body: |
     ; GCN-NEXT: $vgpr27 = V_EXP_F32_e32 $vgpr29, implicit $mode, implicit $exec
     ; GCN-NEXT: $vgpr0 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
     ; GCN-NEXT: $vgpr1 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
-    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_0
+    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_1
     ; GCN-NEXT: DS_WRITE_B32_gfx9 $vgpr24, $vgpr30, 0, 0, implicit $exec
     ; GCN-NEXT: S_ENDPGM 0
     $vgpr25 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
@@ -128,7 +128,7 @@ body: |
     ; GCN-NEXT: $vgpr27 = V_EXP_F32_e32 $vgpr29, implicit $mode, implicit $exec
     ; GCN-NEXT: $vgpr0 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
     ; GCN-NEXT: $vgpr1 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
-    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_0
+    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_3
     ; GCN-NEXT: DS_WRITE_B32_gfx9 $vgpr24, $vgpr30, 0, 0, implicit $exec
     ; GCN-NEXT: S_ENDPGM 0
     $vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec
@@ -164,7 +164,7 @@ body: |
     ; GCN-NEXT: $vgpr1 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
     ; GCN-NEXT: $vgpr2 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
     ; GCN-NEXT: $vgpr3 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
-    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_0
+    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_6
     ; GCN-NEXT: DS_WRITE_B32_gfx9 $vgpr24, $vgpr30, 0, 0, implicit $exec
     ; GCN-NEXT: S_ENDPGM 0
     $vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec
@@ -202,7 +202,7 @@ body: |
     ; GCN-NEXT: $vgpr2 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
     ; GCN-NEXT: $vgpr3 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
     ; GCN-NEXT: $vgpr4 = V_ADD_F32_e32 $vgpr28, $vgpr29, implicit $mode, implicit $exec
-    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_1
+    ; GCN-NEXT: S_WAITCNT_DEPCTR .VaVdst_7
     ; GCN-NEXT: DS_WRITE_B32_gfx9 $vgpr24, $vgpr30, 0, 0, implicit $exec
     ; GCN-NEXT: S_ENDPGM 0
     $vgpr30 = V_MOV_B32_e32 $vgpr31, implicit $exec
