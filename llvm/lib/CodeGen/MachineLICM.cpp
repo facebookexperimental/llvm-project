@@ -1570,6 +1570,7 @@ bool MachineLICMImpl::EliminateCSE(
         Dup->getOperand(Idx).setIsDead(false);
     }
 
+    Dup->setFlags(Dup->intersectFlagsWith(*MI));
     MI->eraseFromParent();
     ++NumCSEed;
     return true;
