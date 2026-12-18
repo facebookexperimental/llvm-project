@@ -12133,3 +12133,25 @@ bool SIInstrInfo::isXDL(const MachineInstr &MI) const {
 
   return AMDGPU::getMAIIsGFX940XDL(Opcode);
 }
+
+AMDGPU::VALUCompletionGroup
+SIInstrInfo::getVALUCompletionGroup(const MachineInstr &MI) const {
+  if (AMDGPU::isGFX1250(ST)) {
+    AMDGPU::VALUCompletionGroup Group =
+        AMDGPU::getGFX125xCompletion(MI.getOpcode());
+    if (Group != AMDGPU::CompletionDPOrCoreSide)
+      return Group;
+    if (ST.hasFullRate64Ops())
+      return AMDGPU::CompletionDP;
+    return ST.hasSideMACC64BitOps() ? AMDGPU::CompletionCoreSide
+                                    : AMDGPU::CompletionUnordered;
+  }
+
+  if (isXDL(MI))
+    return AMDGPU::CompletionXDL;
+  if (isTRANS(MI))
+    return AMDGPU::CompletionTrans;
+  if (AMDGPU::isDPMACCInstruction(MI.getOpcode()))
+    return AMDGPU::CompletionDP;
+  return AMDGPU::CompletionCoreSide;
+}
