@@ -1042,6 +1042,10 @@ public:
 
   bool isXDL(const MachineInstr &MI) const;
 
+  /// \returns the pipe whose completion order \p MI decrements VA_VDST in.
+  AMDGPU::VALUCompletionGroup
+  getVALUCompletionGroup(const MachineInstr &MI) const;
+
   static bool isDGEMM(unsigned Opcode) { return AMDGPU::getMAIIsDGEMM(Opcode); }
 
   static bool isLDSDIR(const MachineInstr &MI) {
