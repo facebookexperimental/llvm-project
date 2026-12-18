@@ -432,6 +432,11 @@ struct DPMACCInstructionInfo {
   uint32_t Opcode;
 };
 
+struct GFX125xCompletionInfo {
+  uint32_t Opcode;
+  VALUCompletionGroup GFX125xCompletion;
+};
+
 struct FP4FP8DstByteSelInfo {
   uint32_t Opcode;
   bool HasFP8DstByteSel;
@@ -444,6 +449,8 @@ struct VOP3PHasNoOpSelHiInfo {
 
 #define GET_DPMACCInstructionTable_DECL
 #define GET_DPMACCInstructionTable_IMPL
+#define GET_GFX125xCompletionTable_DECL
+#define GET_GFX125xCompletionTable_IMPL
 #define GET_MTBUFInfoTable_DECL
 #define GET_MTBUFInfoTable_IMPL
 #define GET_MUBUFInfoTable_DECL
@@ -591,8 +598,7 @@ bool getMAIIsGFX940XDL(unsigned Opc) {
 }
 
 bool getWMMAIsXDL(unsigned Opc) {
-  const WMMAInstInfo *Info = getWMMAInstInfoHelper(Opc);
-  return Info ? Info->is_wmma_xdl : false;
+  return getGFX125xCompletion(Opc) == CompletionXDL;
 }
 
 bool getWMMAIsVAVDSTOrderedXDL(unsigned Opc) {
@@ -869,6 +875,11 @@ FPType getFPDstSelType(unsigned Opc) {
 
 bool isDPMACCInstruction(unsigned Opc) {
   return isDPMACCInstructionHelper(Opc) != nullptr;
+}
+
+VALUCompletionGroup getGFX125xCompletion(unsigned Opc) {
+  const GFX125xCompletionInfo *Info = getGFX125xCompletionInfo(Opc);
+  return Info ? Info->GFX125xCompletion : CompletionCoreSide;
 }
 
 unsigned mapWMMA2AddrTo3AddrOpcode(unsigned Opc) {
