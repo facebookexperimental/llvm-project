@@ -9,7 +9,9 @@
 #include "AMDGPUHWEvents.h"
 #include "GCNSubtarget.h"
 #include "SIInstrInfo.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -23,6 +25,23 @@ LLVM_DUMP_METHOD void HWEvents::dump() const { dbgs() << *this << "\n"; }
 
 static HWEvents getExpertSchedulingEventType(const MachineInstr &Inst,
                                              const SIInstrInfo &TII) {
+  if (Inst.isInlineAsm()) {
+    const SIRegisterInfo &TRI = TII.getRegisterInfo();
+    const MachineRegisterInfo &MRI = Inst.getMF()->getRegInfo();
+    bool HasVGPROperand =
+        llvm::any_of(Inst.operands(), [&](const MachineOperand &MO) {
+          return MO.isReg() && MO.getReg().isValid() &&
+                 TRI.isVectorRegister(MRI, MO.getReg());
+        });
+    if (!HasVGPROperand)
+      return HWEvents::NONE;
+
+    // The asm contents are unknown, so report an unordered VALU read and
+    // write. Its VGPRs then go to the generic VA_VDST view, where any wait
+    // is va_vdst(0).
+    return HWEvents::VGPR_UNORDERED_READ | HWEvents::VGPR_UNORDERED_WRITE;
+  }
+
   if (TII.isVALU(Inst, /*AllowLDSDMA=*/false)) {
     switch (TII.getVALUCompletionGroup(Inst)) {
     case CompletionCoreSide:
