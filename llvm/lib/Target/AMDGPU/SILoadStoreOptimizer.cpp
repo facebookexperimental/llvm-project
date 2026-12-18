@@ -64,10 +64,19 @@
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/InitializePasses.h"
+#include "llvm/Support/CommandLine.h"
 
 using namespace llvm;
 
 #define DEBUG_TYPE "si-load-store-opt"
+
+// The profitability of this combine depends on LDS costs and access patterns
+// that the pass does not model.
+static cl::opt<bool> CombineDSReadB64(
+    "amdgpu-combine-ds-read-b64", cl::Hidden,
+    cl::desc(
+        "Combine pairs of ds_read_b64 into ds_read2_b64 or ds_read2st64_b64"),
+    cl::init(true));
 
 namespace {
 enum InstClassEnum {
@@ -124,6 +133,8 @@ class SILoadStoreOptimizer {
     const MachineOperand *AddrReg[MaxAddressRegs];
     unsigned NumAddresses;
     unsigned Order;
+
+    bool isDSReadB64() const { return InstClass == DS_READ && EltSize == 8; }
 
     bool hasSameBaseAddress(const CombineInfo &CI) {
       if (NumAddresses != CI.NumAddresses)
@@ -1283,6 +1294,9 @@ SILoadStoreOptimizer::checkAndPrepareMerge(CombineInfo &CI,
 
   if (getInstSubclass(CI.I->getOpcode(), *TII) !=
       getInstSubclass(Paired.I->getOpcode(), *TII))
+    return nullptr;
+
+  if (!CombineDSReadB64 && CI.isDSReadB64())
     return nullptr;
 
   // Check both offsets (or masks for MIMG) can be combined and fit in the
