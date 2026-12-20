@@ -3293,6 +3293,16 @@ Instruction *InstCombinerImpl::visitShuffleVectorInst(ShuffleVectorInst &SVI) {
               break;
             }
 
+            // The composed mask indexes one operand pair, so both inner
+            // shuffles must read the same operands, and an identity selects a
+            // whole operand only if that operand has the result's type.
+            if (Shuf0->getOperand(0) != Shuf1->getOperand(0) ||
+                Shuf0->getOperand(1) != Shuf1->getOperand(1) ||
+                Shuf0->getOperand(0)->getType() != SVI.getType()) {
+              AllSamePattern = false;
+              break;
+            }
+
             // Get masks for this predecessor
             ArrayRef<int> Mask0 = Shuf0->getShuffleMask();
             ArrayRef<int> Mask1 = Shuf1->getShuffleMask();
@@ -3333,14 +3343,16 @@ Instruction *InstCombinerImpl::visitShuffleVectorInst(ShuffleVectorInst &SVI) {
               }
             }
 
-            // Check if composed mask is identity
+            // Check if composed mask is identity. The inner masks index the
+            // inner shuffles' operands, which have the result's type.
+            unsigned SrcVecSize = ComposedMask.size();
             bool IsIdentityX = true, IsIdentityY = true;
             for (unsigned I = 0; I < ComposedMask.size(); ++I) {
-              // Identity on X (src0): selects element I from first operand (indices 0..InnerVecSize-1)
+              // Identity on X (src0): selects element I from first operand (indices 0..SrcVecSize-1)
               if (ComposedMask[I] != (int)I)
                 IsIdentityX = false;
-              // Identity on Y (src1): selects element I from second operand (indices InnerVecSize..2*InnerVecSize-1)
-              if (ComposedMask[I] != (int)(I + InnerVecSize))
+              // Identity on Y (src1): selects element I from second operand (indices SrcVecSize..2*SrcVecSize-1)
+              if (ComposedMask[I] != (int)(I + SrcVecSize))
                 IsIdentityY = false;
             }
 

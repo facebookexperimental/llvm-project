@@ -330,3 +330,83 @@ merge:
   %result = shufflevector <4 x i8> %phi0, <4 x i8> %phi1, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
   ret <4 x i8> %result
 }
+
+; Wider inner operands: the composed mask selects elements 0..3 of an 8-wide
+; %x, which is an extract of %x, not %x itself, so there is nothing to fold.
+define <4 x half> @negative_wider_source(<8 x half> %x_then, <8 x half> %x_else, i1 %cond) {
+; CHECK-LABEL: @negative_wider_source(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    br i1 [[COND:%.*]], label [[THEN:%.*]], label [[ELSE:%.*]]
+; CHECK:       then:
+; CHECK-NEXT:    [[INNER0_THEN:%.*]] = shufflevector <8 x half> [[X_THEN:%.*]], <8 x half> poison, <2 x i32> <i32 0, i32 1>
+; CHECK-NEXT:    [[INNER1_THEN:%.*]] = shufflevector <8 x half> [[X_THEN]], <8 x half> poison, <2 x i32> <i32 2, i32 3>
+; CHECK-NEXT:    br label [[MERGE:%.*]]
+; CHECK:       else:
+; CHECK-NEXT:    [[INNER0_ELSE:%.*]] = shufflevector <8 x half> [[X_ELSE:%.*]], <8 x half> poison, <2 x i32> <i32 0, i32 1>
+; CHECK-NEXT:    [[INNER1_ELSE:%.*]] = shufflevector <8 x half> [[X_ELSE]], <8 x half> poison, <2 x i32> <i32 2, i32 3>
+; CHECK-NEXT:    br label [[MERGE]]
+; CHECK:       merge:
+; CHECK-NEXT:    [[PHI0:%.*]] = phi <2 x half> [ [[INNER0_THEN]], [[THEN]] ], [ [[INNER0_ELSE]], [[ELSE]] ]
+; CHECK-NEXT:    [[PHI1:%.*]] = phi <2 x half> [ [[INNER1_THEN]], [[THEN]] ], [ [[INNER1_ELSE]], [[ELSE]] ]
+; CHECK-NEXT:    [[RESULT:%.*]] = shufflevector <2 x half> [[PHI0]], <2 x half> [[PHI1]], <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+; CHECK-NEXT:    ret <4 x half> [[RESULT]]
+;
+entry:
+  br i1 %cond, label %then, label %else
+
+then:
+  %inner0_then = shufflevector <8 x half> %x_then, <8 x half> poison, <2 x i32> <i32 0, i32 1>
+  %inner1_then = shufflevector <8 x half> %x_then, <8 x half> poison, <2 x i32> <i32 2, i32 3>
+  br label %merge
+
+else:
+  %inner0_else = shufflevector <8 x half> %x_else, <8 x half> poison, <2 x i32> <i32 0, i32 1>
+  %inner1_else = shufflevector <8 x half> %x_else, <8 x half> poison, <2 x i32> <i32 2, i32 3>
+  br label %merge
+
+merge:
+  %phi0 = phi <2 x half> [ %inner0_then, %then ], [ %inner0_else, %else ]
+  %phi1 = phi <2 x half> [ %inner1_then, %then ], [ %inner1_else, %else ]
+  %result = shufflevector <2 x half> %phi0, <2 x half> %phi1, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+  ret <4 x half> %result
+}
+
+; The inner shuffles read different operands: the composed mask is the
+; identity, but elements 2 and 3 come from %z, not %x.
+define <4 x i8> @negative_different_operands(<4 x i8> %x_then, <4 x i8> %y_then, <4 x i8> %z_then, <4 x i8> %x_else, <4 x i8> %y_else, <4 x i8> %z_else, i1 %cond) {
+; CHECK-LABEL: @negative_different_operands(
+; CHECK-NEXT:  entry:
+; CHECK-NEXT:    br i1 [[COND:%.*]], label [[THEN:%.*]], label [[ELSE:%.*]]
+; CHECK:       then:
+; CHECK-NEXT:    [[INNER0_THEN:%.*]] = shufflevector <4 x i8> [[X_THEN:%.*]], <4 x i8> [[Y_THEN:%.*]], <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+; CHECK-NEXT:    [[INNER1_THEN:%.*]] = shufflevector <4 x i8> [[Z_THEN:%.*]], <4 x i8> [[Y_THEN]], <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+; CHECK-NEXT:    br label [[MERGE:%.*]]
+; CHECK:       else:
+; CHECK-NEXT:    [[INNER0_ELSE:%.*]] = shufflevector <4 x i8> [[X_ELSE:%.*]], <4 x i8> [[Y_ELSE:%.*]], <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+; CHECK-NEXT:    [[INNER1_ELSE:%.*]] = shufflevector <4 x i8> [[Z_ELSE:%.*]], <4 x i8> [[Y_ELSE]], <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+; CHECK-NEXT:    br label [[MERGE]]
+; CHECK:       merge:
+; CHECK-NEXT:    [[PHI0:%.*]] = phi <4 x i8> [ [[INNER0_THEN]], [[THEN]] ], [ [[INNER0_ELSE]], [[ELSE]] ]
+; CHECK-NEXT:    [[PHI1:%.*]] = phi <4 x i8> [ [[INNER1_THEN]], [[THEN]] ], [ [[INNER1_ELSE]], [[ELSE]] ]
+; CHECK-NEXT:    [[RESULT:%.*]] = shufflevector <4 x i8> [[PHI0]], <4 x i8> [[PHI1]], <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+; CHECK-NEXT:    ret <4 x i8> [[RESULT]]
+;
+entry:
+  br i1 %cond, label %then, label %else
+
+then:
+  %inner0_then = shufflevector <4 x i8> %x_then, <4 x i8> %y_then, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %inner1_then = shufflevector <4 x i8> %z_then, <4 x i8> %y_then, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  br label %merge
+
+else:
+  %inner0_else = shufflevector <4 x i8> %x_else, <4 x i8> %y_else, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %inner1_else = shufflevector <4 x i8> %z_else, <4 x i8> %y_else, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  br label %merge
+
+merge:
+  %phi0 = phi <4 x i8> [ %inner0_then, %then ], [ %inner0_else, %else ]
+  %phi1 = phi <4 x i8> [ %inner1_then, %then ], [ %inner1_else, %else ]
+  %result = shufflevector <4 x i8> %phi0, <4 x i8> %phi1, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  ret <4 x i8> %result
+}
