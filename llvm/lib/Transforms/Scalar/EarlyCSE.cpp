@@ -1266,6 +1266,15 @@ static void combineIRFlags(Instruction &From, Value *To) {
         (I->hasPoisonGeneratingFlags() && !programUndefinedIfPoison(I)))
       I->andIRFlags(&From);
   }
+
+  // We CSE selects with inverted conditions and swapped operands. Intersect the
+  // flags of the condition cmps in that case.
+  Value *CondFrom, *CondTo, *A, *B;
+  SelectPatternFlavor FlavorFrom, FlavorTo;
+  if (matchSelectWithOptionalNotCond(&From, CondFrom, A, B, FlavorFrom) &&
+      matchSelectWithOptionalNotCond(To, CondTo, A, B, FlavorTo) &&
+      CondFrom != CondTo)
+    cast<CmpInst>(CondTo)->andIRFlags(CondFrom);
   if (isa<CallBase>(&From) && isa<CallBase>(To)) {
     // NB: Intersection of attrs between InVal.first and Inst is overly
     // conservative. Since we only CSE readonly functions that have the same
